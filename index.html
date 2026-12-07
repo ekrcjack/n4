@@ -86,9 +86,9 @@ main{max-width:1080px;margin:0 auto;padding:8px 16px 80px}
 .mean b{color:var(--accent);font-weight:600}
 .ex{margin-top:2px;padding:9px 11px;background:var(--paper);border-radius:10px;border:1px solid var(--line)}
 .ex-line{display:flex;align-items:flex-start;gap:8px}
-.ex-ja{flex:1;font-family:"Noto Serif JP",serif;font-size:1.02rem;font-weight:600}
-.ex-kana{color:var(--sub);font-size:.82rem;margin-top:2px}
-.ex-zh{color:var(--sub);font-size:.85rem;margin-top:1px}
+.ex-ja{flex:1;font-family:"Noto Serif JP",serif;font-size:calc(1.02rem * var(--ex-scale,1));font-weight:600}
+.ex-kana{color:var(--sub);font-size:calc(.82rem * var(--ex-scale,1));margin-top:2px}
+.ex-zh{color:var(--sub);font-size:calc(.85rem * var(--ex-scale,1));margin-top:1px}
 .say{appearance:none;flex:none;cursor:pointer;width:30px;height:30px;border-radius:50%;
   border:1px solid var(--accent);color:var(--accent);background:#fff;font-size:.8rem;line-height:1;
   display:inline-flex;align-items:center;justify-content:center;transition:.15s}
@@ -117,6 +117,14 @@ main{max-width:1080px;margin:0 auto;padding:8px 16px 80px}
 .k50-row2{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}
 .k50-zh{color:var(--ink);font-size:.92rem}
 .hidden{display:none !important}
+/* 連續播放中正在唸的卡片 */
+.card.cur{outline:2px solid var(--accent);outline-offset:1px}
+/* 例句字體大小 */
+.size-pick{margin-left:auto;align-self:center;flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;
+  color:var(--sub);font-size:.8rem;font-weight:600;white-space:nowrap}
+.size-pick select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);
+  border-radius:999px;padding:3px 8px;cursor:pointer}
+.size-pick select:hover,.size-pick select:focus{border-color:var(--accent)}
 .empty-note{color:var(--sub);text-align:center;padding:30px}
 footer{max-width:1080px;margin:0 auto;padding:16px;color:var(--sub);font-size:.78rem;border-top:1px solid var(--line)}
 @media (max-width:640px){
@@ -169,6 +177,11 @@ footer{max-width:1080px;margin:0 auto;padding:16px;color:var(--sub);font-size:.7
     <div class="tabs">
       <button class="tab active" data-ch="vocab">單字</button>
       <button class="tab" data-ch="grammar">文法</button>
+      <label class="size-pick">字體
+        <select id="exSize" title="例句字體大小">
+          <option value="0.85">小</option><option value="1" selected>中</option><option value="1.2">大</option><option value="1.45">超大</option>
+        </select>
+      </label>
     </div>
   </div>
   <nav class="chipnav" id="chipnav"></nav>
@@ -295,7 +308,20 @@ function applyFilter(v){
     sec.classList.toggle('hidden', !any);
   });
 }
-q.addEventListener('input', e=>applyFilter(e.target.value));
+q.addEventListener('input', e=>{
+  if(document.querySelector('.play-all.playing')) stopAll();
+  applyFilter(e.target.value);
+});
+
+/* 例句字體大小（與其他 app 共用 han-ex-size） */
+const exSize = document.getElementById('exSize');
+function applyExSize(v){ document.documentElement.style.setProperty('--ex-scale', v); }
+try{ const v = localStorage.getItem('han-ex-size'); if(v && [...exSize.options].some(o=>o.value===v)) exSize.value = v; }catch(e){}
+applyExSize(exSize.value);
+exSize.addEventListener('change', ()=>{
+  applyExSize(exSize.value);
+  try{ localStorage.setItem('han-ex-size', exSize.value); }catch(e){}
+});
 
 /* ---------------- speech ---------------- */
 const supported = 'speechSynthesis' in window;
@@ -317,6 +343,7 @@ function stopAll(){
   runId++;
   if(supported) speechSynthesis.cancel();
   document.querySelectorAll('.say.playing, .word.playing, .play-all.playing').forEach(b=>b.classList.remove('playing'));
+  document.querySelectorAll('.card.cur').forEach(c=>c.classList.remove('cur'));
 }
 function makeUtter(text, lang){
   lang = lang || 'ja-JP';
@@ -341,20 +368,35 @@ function speakOne(btn){
   speechSynthesis.speak(u);
 }
 const SEQUENCE_GAP_MS = 800;
+function followEl(el, smooth){
+  const r = el.getBoundingClientRect();
+  const hd = document.querySelector('header.top');
+  const topLimit = hd ? hd.getBoundingClientRect().bottom : 0;
+  if(r.top >= topLimit && r.bottom <= window.innerHeight) return;
+  el.scrollIntoView({block:'center', behavior: smooth?'smooth':'auto'});
+}
 function speakSequence(btn, items){
   const was = btn.classList.contains('playing');
   stopAll();
   if(was || !supported || !items.length) return;
   const my = runId;
   btn.classList.add('playing');
-  let i=0;
+  let i=0, lastEl=null;
+  const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const done = ()=>{ btn.classList.remove('playing'); if(lastEl) lastEl.classList.remove('cur'); };
   (function next(){
     if(my!==runId) return;
-    if(i>=items.length){ btn.classList.remove('playing'); return; }
-    const {text,lang} = items[i++];
+    if(i>=items.length){ done(); return; }
+    const {text,lang,el} = items[i++];
+    // 唸到哪張卡片就標示並捲到哪張（已完整可見時不捲）
+    if(el && el!==lastEl){
+      if(lastEl) lastEl.classList.remove('cur');
+      lastEl = el; el.classList.add('cur');
+      followEl(el, smooth);
+    }
     const u = makeUtter(text, lang);
     u.onend = ()=>{ if(my===runId) setTimeout(next, SEQUENCE_GAP_MS); };
-    u.onerror = ()=>{ if(my===runId) btn.classList.remove('playing'); };
+    u.onerror = ()=>{ if(my===runId) done(); };
     speechSynthesis.speak(u);
   })();
 }
@@ -363,22 +405,22 @@ function collectExamplesZhJa(container){
   container.querySelectorAll('.card:not(.hidden)').forEach(card=>{
     const zh = card.querySelector('.ex-zh')?.textContent;
     const ja = card.querySelector('.say.ex')?.dataset.text;
-    if(zh) items.push({text:zh, lang:'zh-TW'});
-    if(ja) items.push({text:ja, lang:'ja-JP'});
+    if(zh) items.push({text:zh, lang:'zh-TW', el:card});
+    if(ja) items.push({text:ja, lang:'ja-JP', el:card});
   });
   return items;
 }
 function collectExamplesJa(container){
   return [...container.querySelectorAll('.card:not(.hidden) .say.ex')]
-    .map(b=>b.dataset.text).filter(Boolean).map(text=>({text, lang:'ja-JP'}));
+    .filter(b=>b.dataset.text).map(b=>({text:b.dataset.text, lang:'ja-JP', el:b.closest('.card')}));
 }
 function collectWordMeanJaZh(container){
   const items = [];
   container.querySelectorAll('.card:not(.hidden)').forEach(card=>{
     const mean = card.dataset.mean;
     const word = card.querySelector('.word')?.dataset.text;
-    if(word) items.push({text:word, lang:'ja-JP'});
-    if(mean) items.push({text:mean, lang:'zh-TW'});
+    if(word) items.push({text:word, lang:'ja-JP', el:card});
+    if(mean) items.push({text:mean, lang:'zh-TW', el:card});
   });
   return items;
 }
